@@ -1,12 +1,9 @@
 
 const SERVICE_UUID = "12345678-1234-1234-1234-1234567890ab";
 const CHARACTERISTIC_UUID = "12345678-1234-1234-1234-1234567890ac";
-const AUDIO_CHARACTERISTIC_UUID = "12345678-1234-1234-1234-1234567890ad";
 
 let robotDevice = null;
 let robotCharacteristic = null;
-let audioCharacteristic = null;
-let audioAbortController = null;
 
 // COLA DE COMANDOS BLUETOOTH
 let colaBLE = Promise.resolve();
@@ -353,9 +350,6 @@ async function conectarRobot() {
         robotCharacteristic =
             await service.getCharacteristic(CHARACTERISTIC_UUID);
 
-        audioCharacteristic =
-            await service.getCharacteristic(AUDIO_CHARACTERISTIC_UUID);
-
         actualizarConexion(true);
 
         registrarActividad("Bluetooth conectado correctamente.");
@@ -418,7 +412,6 @@ function desconexionRobot() {
     detenerVozRobot();
 
     robotCharacteristic = null;
-    audioCharacteristic = null;
     robotDevice = null;
 
     cambiarTexto(
@@ -1002,174 +995,141 @@ if ("serviceWorker" in navigator) {
 
 
 // =====================================
-// VOZ DEL ROBOT: AUDIO EN ALTAVOZ MAX98357A
+// VOZ DEL ROBOT
 // =====================================
 
-async function escribirAudioBLE(datos) {
+let vozRobot = null;
 
-    if (!audioCharacteristic || !robotDevice?.gatt.connected) {
-        throw new Error("No está conectada la salida de audio Bluetooth.");
-    }
+function cargarVozRobot() {
 
-    const operacion = colaBLE.then(async () => {
-        if (!audioCharacteristic || !robotDevice?.gatt.connected) {
-            throw new Error("Bluetooth desconectado durante el audio.");
-        }
+    if (!("speechSynthesis" in window)) return;
 
-        if (typeof audioCharacteristic.writeValueWithResponse === "function") {
-            await audioCharacteristic.writeValueWithResponse(datos);
-        } else {
-            await audioCharacteristic.writeValue(datos);
-        }
-    });
+    const voces = window.speechSynthesis.getVoices();
 
-    colaBLE = operacion.catch(error => {
-        console.error("Error en cola de audio BLE:", error);
-    });
-
-    await operacion;
+    vozRobot =
+        voces.find(v => v.lang === "es-PE") ||
+        voces.find(v => v.lang === "es-MX") ||
+        voces.find(v => v.lang.startsWith("es")) ||
+        null;
 }
 
-async function reproducirTextoEnRobot(mensaje, idActual) {
+cargarVozRobot();
 
-    if (!audioCharacteristic || !robotDevice?.gatt.connected) {
-        throw new Error("Conecta Babas por Bluetooth para escuchar su voz.");
-    }
-
-    audioAbortController = new AbortController();
-
-    const respuesta = await fetch("/api/tts", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ texto: mensaje }),
-        signal: audioAbortController.signal
-    });
-
-    if (!respuesta.ok) {
-        throw new Error("No se pudo generar la voz de Babas.");
-    }
-
-    const mp3 = await respuesta.arrayBuffer();
-    if (idActual !== idVozActual) return;
-
-    const contexto = new (window.AudioContext || window.webkitAudioContext)();
-    const decodificado = await contexto.decodeAudioData(mp3.slice(0));
-
-    // Convertir a mono y remuestrear a 8 kHz para el ESP32-C3.
-    const longitud = Math.max(1, Math.ceil(decodificado.duration * 8000));
-    const offline = new OfflineAudioContext(1, longitud, 8000);
-    const fuente = offline.createBufferSource();
-    fuente.buffer = decodificado;
-    fuente.connect(offline.destination);
-    fuente.start(0);
-    const remuestreado = await offline.startRendering();
-    await contexto.close();
-
-    const muestras = remuestreado.getChannelData(0);
-    const pcm = new Uint8Array(muestras.length);
-    for (let i = 0; i < muestras.length; i++) {
-        const valor = Math.max(-1, Math.min(1, muestras[i]));
-        pcm[i] = Math.max(0, Math.min(255, Math.round(valor * 127 + 128)));
-    }
-
-    if (idActual !== idVozActual) return;
-
-    await enviarComando("AUDIO_START");
-
-    let posicion = 0;
-    let tamanoPaquete = 180;
-    const inicioEnvioAudio = performance.now();
-
-    while (posicion < pcm.length) {
-        if (idActual !== idVozActual) {
-            await enviarComando("AUDIO_STOP");
-            return;
-        }
-
-        let fin = Math.min(posicion + tamanoPaquete, pcm.length);
-        let paquete = pcm.slice(posicion, fin);
-
-        try {
-            await escribirAudioBLE(paquete);
-        } catch (error) {
-            // Algunos teléfonos negocian un MTU menor; reintentar con 20 bytes.
-            if (tamanoPaquete > 20) {
-                tamanoPaquete = 20;
-                fin = Math.min(posicion + tamanoPaquete, pcm.length);
-                paquete = pcm.slice(posicion, fin);
-                await escribirAudioBLE(paquete);
-            } else {
-                throw error;
-            }
-        }
-
-        posicion = fin;
-        // Mantener el flujo cerca de la velocidad de reproducción (8 KB/s).
-        await new Promise(resolve => setTimeout(resolve, 18));
-    }
-
-    await enviarComando("AUDIO_END");
-
-    // Esperar a que el ESP32 termine de vaciar el audio recibido.
-    const duracionAudio = (pcm.length / 8000) * 1000;
-    const tiempoTranscurrido = performance.now() - inicioEnvioAudio;
-    const esperaFinal = Math.max(0, duracionAudio - tiempoTranscurrido) + 300;
-    await new Promise(resolve => setTimeout(resolve, esperaFinal));
-
-    registrarActividad("Audio reproducido en el altavoz de Babas.");
+if ("speechSynthesis" in window) {
+    window.speechSynthesis.onvoiceschanged = cargarVozRobot;
 }
+
+
+// =====================================
+// HACER HABLAR AL ROBOT
+// =====================================
 
 function hablarRobot(mensaje) {
 
-    idVozActual++;
-    const idActual = idVozActual;
+    if (!("speechSynthesis" in window)) {
 
-    if (audioAbortController) {
-        audioAbortController.abort();
-        audioAbortController = null;
+        enviarEstadoRobot("IDLE");
+
+        return;
     }
 
-    robotHablando = true;
-    enviarEstadoRobot("HABLANDO");
-    cambiarTexto(robotMessage, "ESTOY HABLANDO");
-    cambiarTexto(robotSubmessage, "Babas está hablando desde su altavoz");
+    idVozActual++;
 
-    reproducirTextoEnRobot(mensaje, idActual).catch(async error => {
-        if (idActual !== idVozActual || error.name === "AbortError") return;
-        console.error("Error reproduciendo audio en Babas:", error);
-        robotHablando = false;
-        enviarEstadoRobot("IDLE");
-        cambiarTexto(robotSubmessage, "No se pudo reproducir la voz: " + error.message);
-        registrarActividad("ERROR DE AUDIO: " + error.message);
-    }).finally(() => {
+    const idActual = idVozActual;
+
+    window.speechSynthesis.cancel();
+
+    const voz = new SpeechSynthesisUtterance(mensaje);
+
+    if (vozRobot) {
+        voz.voice = vozRobot;
+    }
+
+    voz.lang = vozRobot ? vozRobot.lang : "es-ES";
+
+    voz.rate = 1;
+    voz.pitch = 1.1;
+    voz.volume = 1;
+
+    robotHablando = true;
+
+    voz.onstart = function() {
+
         if (idActual !== idVozActual) return;
+
+        enviarEstadoRobot("HABLANDO");
+
+        cambiarTexto(robotMessage, "ESTOY HABLANDO");
+
+        cambiarTexto(
+            robotSubmessage,
+            "Babas está hablando contigo"
+        );
+    };
+
+    voz.onend = function() {
+
+        if (idActual !== idVozActual) return;
+
         robotHablando = false;
-        const botonHablar = document.getElementById("iniciarEscucha");
-        if (botonHablar) botonHablar.textContent = "🎙️ HABLAR";
+		
+		const botonHablar = document.getElementById("iniciarEscucha");
+
+		if (botonHablar) {
+			botonHablar.textContent = "🎙️ HABLAR";
+		}
+
+        enviarEstadoRobot("IDLE");
+
         if (!mostrandoReloj) {
-            cambiarTexto(robotMessage, "ESTOY DISPONIBLE");
-            cambiarTexto(robotSubmessage, "Pulsa HABLAR cuando quieras conversar");
+
+            cambiarTexto(
+                robotMessage,
+                "ESTOY DISPONIBLE"
+            );
+
+            cambiarTexto(
+                robotSubmessage,
+                "Pulsa HABLAR cuando quieras conversar"
+            );
         }
-    });
+    };
+
+    voz.onerror = function(event) {
+
+        if (idActual !== idVozActual) return;
+
+        console.error("Error de voz:", event.error);
+
+        robotHablando = false;
+
+        enviarEstadoRobot("IDLE");
+    };
+
+    window.speechSynthesis.speak(voz);
 }
+
+
+// =====================================
+// DETENER VOZ
+// =====================================
 
 function detenerVozRobot() {
 
     idVozActual++;
+
     robotHablando = false;
+	
+	const botonHablar = document.getElementById("iniciarEscucha");
 
-    if (audioAbortController) {
-        audioAbortController.abort();
-        audioAbortController = null;
+	if (botonHablar) {
+		botonHablar.textContent = "🎙️ HABLAR";
+	}
+
+    if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
     }
 
-    const botonHablar = document.getElementById("iniciarEscucha");
-    if (botonHablar) botonHablar.textContent = "🎙️ HABLAR";
-
-    if (robotCharacteristic && robotDevice?.gatt.connected) {
-        enviarComando("AUDIO_STOP");
-    }
     enviarEstadoRobot("IDLE");
 }
 
