@@ -223,23 +223,37 @@ export default async function handler(req, res) {
         // Recuperar el resumen y los últimos mensajes.
         const historial = await obtenerContexto(conversacion.id);
 
-        const mensajesIA = [
-            {
-                role: "system",
-                content:
-                    INSTRUCCIONES +
-                    (
-                        conversacion.resumen
-                            ? `\n\nCONTEXTO DE CONVERSACIONES ANTERIORES:\n${conversacion.resumen}`
-                            : ""
-                    )
-            },
-            ...historial,
-            {
-                role: "user",
-                content: mensajeUsuario
-            }
-        ];
+
+		const mensajesIA = [
+			{
+				role: "system",
+				content:
+					INSTRUCCIONES +
+					(
+						typeof conversacion.resumen === "string" &&
+						conversacion.resumen.trim()
+							? `\n\nCONTEXTO DE CONVERSACIONES ANTERIORES:\n${conversacion.resumen}`
+							: ""
+					)
+			},
+
+			...historial
+				.filter(m => (
+					(m.rol === "user" || m.rol === "assistant") &&
+					typeof m.contenido === "string" &&
+					m.contenido.trim().length > 0
+				))
+				.map(m => ({
+					role: m.rol,
+					content: m.contenido
+				})),
+
+			{
+				role: "user",
+				content: mensajeUsuario
+			}
+		];
+
 
         // Consultar OpenRouter.
         const respuesta = await fetch(
