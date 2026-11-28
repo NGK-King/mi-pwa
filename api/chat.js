@@ -3,8 +3,8 @@ import { tieneSesion } from "../lib/auth.js";
 import sql from "../lib/db.js";
 
 const OWNER_ID = "babas_principal";
-const MAX_MENSAJES_CONTEXTO = 12;
-const MENSAJES_POR_RESUMEN = 20;
+const MAX_MENSAJES_CONTEXTO = 6;
+const MENSAJES_POR_RESUMEN = 40;
 
 const INSTRUCCIONES = `Eres MINI ROBOT, un compañero virtual con personalidad propia.
 
@@ -116,7 +116,7 @@ async function actualizarResumen(conversacionId, resumenAnterior) {
                 body: JSON.stringify({
                     model: process.env.OPENROUTER_REMINDER_MODEL || "openrouter/free",
                     temperature: 0.2,
-                    max_tokens: 350,
+                    max_tokens: 250,
                     messages: [
                         {
                             role: "system",
@@ -127,7 +127,7 @@ Conserva solamente información útil para mantener la continuidad de la convers
 Prioriza proyectos, decisiones, avances, problemas pendientes y preferencias expresadas durante la conversación.
 No inventes información ni conviertas preguntas hipotéticas en hechos.
 No extraigas ni crees una ficha de datos personales.
-Escribe un resumen compacto en español, de máximo 180 palabras.
+Escribe un resumen compacto en español, de máximo 150 palabras.
 Devuelve únicamente el resumen, sin introducciones ni Markdown.`
                         },
                         {
