@@ -11,7 +11,21 @@ export default async function handler(req, res) {
         });
     }
 
+    const cookieRecibida = req.headers.cookie || "";
+
+    const cookieEncontrada = cookieRecibida
+        .split(";")
+        .some(parte =>
+            parte.trim().startsWith("mini_robot_session=")
+        );
+
+    const autenticada = tieneSesion(req);
+
     return res.status(200).json({
-        authenticated: tieneSesion(req)
+        authenticated: autenticada,
+        diagnostico: {
+            cookieRecibida: cookieEncontrada,
+            sesionValida: autenticada
+        }
     });
 }
